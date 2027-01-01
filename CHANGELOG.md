@@ -1,5 +1,45 @@
 # Changelog
 
+## v0.45 — 2027-01-01
+
+Feature release: PicoCalc support, persistent settings, new applications and an integrated screen saver. This release consolidates the changes introduced in development versions v0.34 through v0.45.
+
+### Added
+
+- Added dedicated PicoCalc support with a compact single-column menu for its 320 x 320 display, a two-page application information screen, Left/Right page navigation and M for memory diagnostics.
+- Added support for running the launcher on a PicoCalc without PSRAM. Native applications and dependent BASIC utilities are disabled when PSRAM is unavailable; the MMBasic console and Mystify remain accessible.
+- Integrated the Mystify screen saver, based on the animation example from chapter 26 of the MMBasic tutorial. It starts automatically after three minutes of inactivity in the main menu and returns to the previous menu selection on any ordinary key press.
+- Added a Mystify menu entry for manual activation with Enter and configuration with F2. The idle timeout, number of figures, trail length, speed, frame delay and background colour are configurable. Automatic activation can also be disabled.
+- Added persistent application start arguments and Mystify settings. Settings are saved to the platform-specific configuration files `A:/AppLauncher_CMM2.ini` and `B:/AppLauncher_Pico.ini`, with a backup of the previous configuration. Arguments are associated with executable paths rather than menu positions.
+- Added an optional CMM2 Welcome Software entry for `cmm2-welcome-1.0.3/welcome.bas`.
+- Added optional ZX81/ZX80 and Nintendo Game Boy/Game Boy Color emulator entries for CMM2 and PicoMite, including requirements, controls and start argument information. These entries appear when their executables are present. Game Boy on PicoMite requires RC9 or later and PSRAM.
+
+### Changed
+
+- Updated the CMM2 application catalogue for MMBasic 8.00.00RC7, including Atari ST, Text-to-Speech and updated Amiga ADF/IPF disk-image instructions.
+- Moved the launcher version into the title bar and updated the firmware target displayed below it.
+- Expanded the catalogues to up to 45 menu entries on CMM2 and 33 on PicoMite, depending on the installed optional packages.
+- Added compatibility checks for the PicoCalc's display, PSRAM and WiFi capabilities. Applications requiring a 640-pixel-wide display are disabled; additional apps with unverified PicoCalc compatibility are conservatively disabled.
+- Reload saved arguments and screen saver settings when restarting the launcher after the memory-saving CP/M launch procedure.
+
+### Fixed
+
+- Resolved the crash when launching the CMM2 Welcome Software by leaving the launcher before starting the separate BASIC program.
+- Fixed PicoCalc platform detection when the firmware reports a generic device name such as `PicoMite RP2350A`, by also checking the configured platform name.
+- Fixed an MMBasic variable-name error in the Mystify screen saver.
+
+### Verified
+
+- The CMM2 Welcome Software was successfully launched and exited after the revised launch procedure.
+- Persistent application arguments were successfully tested.
+- Successfully tested the launcher and integrated Mystify screen saver on a PicoCalc with RP2350A and no PSRAM.
+- CMM2 G2V2, Pico Computer 3 and PicoMiteHDMIUSB (RP2350B) were verified with earlier launcher releases. Testing of native applications on a PSRAM-equipped PicoCalc is still pending.
+- CMM2 G1, CMM2 G3 and PicoMiteHDMIUSBWEB remain unverified.
+
+### Documentation
+
+- Updated the README for v0.45, including platform and firmware requirements, PicoCalc limitations, persistent settings, Mystify configuration, new emulator entries and the current hardware test status.
+
 ## v0.33 — 2026-12-22
 
 Cross-platform release: MMBasic App Launcher now supports the CMM2 and selected PicoMite platforms.
