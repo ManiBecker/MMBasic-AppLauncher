@@ -1,15 +1,16 @@
-' MMBasic App Launcher V0.33 - PicoMite HDMI/USB firmware support
-' CMM2 (G1/G2/G3), PicoMitePC3, PicoMiteHDMIUSB and PicoMiteHDMIUSBWEB.
-' PicoMite variants require working PSRAM and MMBasic 8.
+' MMBasic App Launcher V0.45 - integrated Mystify screen saver
+' CMM2 (G1/G2/G3), PicoMitePC3, PicoMiteHDMIUSB/WEB and PicoCalc.
+' PicoMite native apps require working PSRAM and MMBasic 8.
+' PicoCalc can display the launcher without PSRAM; apps are disabled.
 ' Based on CMM2 App Launcher V0.20 by ManiB.
-' Catalogues: CMM2 Programs 8.00.00RC5 / PicoMite Programs 8.00.00RC7.
+' Catalogues: CMM2 Programs 8.00.00RC7 / PicoMite Programs 8.00.00RC7.
 ' Install as AppLauncher.bas in the SD card root. No OPTION is changed.
-' GENERATION is used only on the CMM2. PLATFORM_OVERRIDE: 0=auto,1=CMM2,2=PicoMite.
+' GENERATION only on CMM2. PLATFORM_OVERRIDE: 0=auto,1=CMM2,2=PicoMite HDMI/PC3,3=PicoCalc.
 
 OPTION EXPLICIT
 CONST GENERATION = 2
 CONST PLATFORM_OVERRIDE = 0
-CONST APP_MAX = 39
+CONST APP_MAX = 44
 CONST COL_NAME = 1
 CONST COL_DIR = 2
 CONST COL_FILE = 3
@@ -28,19 +29,34 @@ DIM STRING key$, target$, status$, runError$, machine$, sdRoot$, boardName$
 DIM INTEGER statusColour, screenW, screenH, fontW, fontH, lineH
 DIM INTEGER panelY, panelBottom, footerY, listW, listY, rowH
 DIM INTEGER infoX, infoCols, listCols, infoWidth
-DIM INTEGER lastClockTick, picoWiFi
+DIM INTEGER lastClockTick, picoWiFi, picoCalcFlag, picoPSRAM
+DIM INTEGER idleTick
+DIM INTEGER mystMinutes=3, mystFigures=2, mystTrail=5, mystSpeed=10, mystDelay=50, mystBackground=0
 
 machine$=UCASE$(MM.DEVICE$)
 platform=PLATFORM_OVERRIDE
 IF platform=0 THEN
   IF INSTR(machine$,"COLOUR MAXIMITE 2") THEN platform=1
   IF INSTR(machine$,"PICOMITEPC3") OR INSTR(machine$,"PICOMITEHDMIUSB") THEN platform=2
+  IF INSTR(machine$,"PICOCALC") THEN platform=3
+  IF platform=0 AND INSTR(machine$,"PICOMITE") THEN
+    ' Generic PicoMite firmware reports the board name via MM.INFO$(PLATFORM).
+    ON ERROR CLEAR
+    ON ERROR SKIP
+    boardName$=UCASE$(MM.INFO$(PLATFORM))
+    ON ERROR CLEAR
+    IF INSTR(boardName$,"PICOCALC") THEN platform=3
+  ENDIF
+ENDIF
+IF platform=3 THEN
+  picoCalcFlag=1
+  platform=2
 ENDIF
 SELECT CASE platform
   CASE 1
     sdRoot$="A:/"
     boardName$="CMM2 G"+STR$(GENERATION)
-    appCount=39
+    appCount=APP_MAX
     RESTORE CmmApps
   CASE 2
     sdRoot$="B:/"
@@ -54,22 +70,35 @@ SELECT CASE platform
         picoWiFi=1
       ENDIF
     ENDIF
-    IF MM.INFO(PSRAM SIZE)=0 THEN
+    IF picoCalcFlag THEN
+      boardName$="PicoCalc"
+      picoWiFi=0
+      IF INSTR(machine$,"WEB") THEN picoWiFi=1
+    ENDIF
+    picoPSRAM=MM.INFO(PSRAM SIZE)
+    IF picoPSRAM=0 AND picoCalcFlag=0 THEN
       PRINT "PicoMite apps require enabled PSRAM."
       PRINT "Check the PSRAM chip and OPTION PSRAM PIN."
       END
     ENDIF
-    appCount=30
+    appCount=32
     RESTORE PicoApps
   CASE ELSE
     PRINT "Unsupported platform: ";MM.DEVICE$
-    PRINT "This version targets CMM2, PC3 and PicoMite HDMI/USB with PSRAM."
+    PRINT "This version targets CMM2, PC3, PicoMite HDMI/USB and PicoCalc."
     END
 END SELECT
 
 ' One contiguous large array: PicoMite allocates arrays >52 KB in PSRAM.
 ' Do NOT split this into small arrays or shorten the element LENGTH.
-DIM STRING appData$(APP_MAX,12)
+' Keep the original 39-row allocation for PSRAM-equipped PicoMites.
+' Only a PicoCalc without PSRAM uses a smaller SRAM catalogue.
+' Its metadata and editable arguments are at most 180 characters.
+IF picoCalcFlag AND picoPSRAM=0 THEN
+  DIM STRING appData$(appCount+1,12) LENGTH 180
+ELSE
+  DIM STRING appData$(MAX(39,appCount+1),12)
+ENDIF
 
 ChangeFolder sdRoot$
 InitDisplay
@@ -81,18 +110,62 @@ FOR i=1 TO appCount
   IF platform=1 AND appData$(i,COL_FILE)="sql.app" THEN
     appData$(i,COL_EXAMPLE)="computers.db "+CHR$(34)+"SELECT name FROM computer"+CHR$(34)
   ENDIF
+  IF platform=1 AND appData$(i,COL_FILE)="tts.app" THEN
+    appData$(i,COL_EXAMPLE)=CHR$(34)+"Hello"+CHR$(34)
+  ENDIF
+  IF platform=1 AND appData$(i,COL_FILE)="zx81.app" THEN
+    appData$(i,COL_EXAMPLE)=CHR$(34)+"-zx80"+CHR$(34)
+  ENDIF
 NEXT i
+IF picoCalcFlag THEN AdaptPicoCalc
+
+' The Welcome package is optional. Hide entry 2 if not installed.
+IF platform=1 THEN
+  IF NOT Present("A:/cmm2-welcome-1.0.3/welcome.bas") THEN
+    FOR i=2 TO appCount-1
+      FOR k=1 TO COL_ARGS
+        appData$(i,k)=appData$(i+1,k)
+      NEXT k
+    NEXT i
+    appCount=appCount-1
+  ENDIF
+ENDIF
+
+' ZX81 is the final optional catalogue entry on either platform.
+' Only show it if the executable is installed on this SD card.
+IF NOT Present(sdRoot$+"zx81/zx81.app") THEN appCount=appCount-1
+
+' Game Boy is an optional release installed separately.
+HideMissingApp "gameboy.app"
+
+' The built-in screen saver is placed immediately below the console.
+' Insert only AFTER resolving Welcome, ZX81 and Game Boy.
+AddMystifyEntry
+' Restore F2 arguments and Mystify settings using stable keys, not row numbers.
+LoadArgs
+LoadMystifySettings
 
 DO
   IF sel<first THEN first=sel
   IF sel>=first+rowCount THEN first=sel-rowCount+1
   first=MAX(1,MIN(first,appCount-rowCount+1))
   DrawMenu
+  ' Count inactivity only in the main menu, not inside apps or dialogs.
+  idleTick=TIMER
   DO
     key$=INKEY$
+    IF key$<>"" THEN EXIT DO
+    IF TIMER<idleTick THEN idleTick=TIMER
+    IF mystMinutes>0 THEN
+      IF TIMER-idleTick>=mystMinutes*60000 THEN
+        RunMystify
+        DrawMenu
+        idleTick=TIMER
+      ENDIF
+    ENDIF
     IF TIMER-lastClockTick>=250 THEN DrawClock
     PAUSE 20
-  LOOP UNTIL key$<>""
+  LOOP
   k=ASC(key$)
   SELECT CASE k
     CASE 128
@@ -107,6 +180,10 @@ DO
       ELSE
         sel=sel+1
       ENDIF
+    CASE 130
+      IF picoCalcFlag THEN sel=MAX(1,sel-rowCount)
+    CASE 131
+      IF picoCalcFlag THEN sel=MIN(appCount,sel+rowCount)
     CASE 134
       sel=1
     CASE 135
@@ -117,28 +194,45 @@ DO
       sel=MIN(appCount,sel+rowCount)
     CASE 13
       IF sel=1 THEN ExitLauncher
-      IF platform=2 AND appData$(sel,COL_FILE)="cpm.app" AND appData$(sel,COL_ARGS)="" THEN
-        IF Present("B:/cpm/cpm.app") THEN EXIT DO
+      IF platform=1 AND appData$(sel,COL_FILE)="welcome.bas" THEN
+        IF Present("A:/cmm2-welcome-1.0.3/welcome.bas") THEN
+          EXIT DO
+        ELSE
+          ShowMessage "Welcome Software missing."
+        ENDIF
+      ELSE
+        IF platform=2 AND picoCalcFlag=0 AND appData$(sel,COL_FILE)="cpm.app" AND appData$(sel,COL_ARGS)="" THEN
+          IF Present("B:/cpm/cpm.app") THEN EXIT DO
+        ENDIF
+        LaunchApp
       ENDIF
-      LaunchApp
     CASE 145
       FullInfo
     CASE 146
-      IF sel>1 AND appData$(sel,COL_KIND)<>"basic" THEN EditArgs
+      IF appData$(sel,COL_KIND)="saver" THEN
+        EditMystify
+      ELSEIF sel>1 AND appData$(sel,COL_KIND)<>"basic" THEN
+        EditArgs
+      ENDIF
     CASE 149
       ' Refresh redraws and rechecks file status on the next loop.
       PAUSE 20
     CASE 150
       ShowMemory
+    CASE 77,109
+      IF picoCalcFlag THEN ShowMemory
     CASE 27,154
       ExitLauncher
   END SELECT
 LOOP
 
+' The menu loop is exited only for Welcome (CMM2) or CP/M (PicoMite).
+IF platform=1 THEN GOTO WelcomeStart
+
 ' Only reached for the PC3 CP/M cold launch with no arguments.
 ' CP/M needs one contiguous SRAM heap block of 89 KB.
 ' Clearing the launcher variables may make that block available.
-' After CP/M ends, restart the launcher; its menu and args reset.
+' After CP/M ends, restart the launcher; saved args are restored.
 ChangeFolder "B:/cpm/"
 MODE 1
 CLS
@@ -153,6 +247,17 @@ DO
   PAUSE 20
 LOOP UNTIL INKEY$<>""
 RUN
+END
+
+WelcomeStart:
+' Start BASIC as a separate program, not inside LaunchApp.
+' No EXECUTE, array filename, active SUB or ON ERROR SKIP.
+CHDIR "A:/cmm2-welcome-1.0.3"
+ON ERROR CLEAR
+CLS
+CLEAR
+RUN "welcome.bas"
+END
 
 SUB ChangeFolder folder$
   IF platform=2 THEN
@@ -165,6 +270,31 @@ SUB ChangeFolder folder$
 END SUB
 
 SUB InitDisplay
+  IF picoCalcFlag THEN
+    ' The internal LCD already has its own display configuration.
+    FONT 1
+    COLOUR RGB(WHITE),RGB(BLACK)
+    screenW=MM.HRES : screenH=MM.VRES
+    fontW=MM.FONTWIDTH : fontH=MM.FONTHEIGHT
+    IF screenW<320 OR screenH<320 THEN
+      CLS
+      PRINT "PicoCalc needs a 320x320 display."
+      END
+    ENDIF
+    lineH=fontH+1
+    panelY=3*fontH+10
+    footerY=screenH-3*fontH-8
+    panelBottom=footerY-fontH-8
+    listW=screenW-16
+    listY=panelY+fontH+8
+    rowH=fontH+3
+    rowCount=MAX(1,(panelBottom-listY-4)\rowH)
+    listCols=(listW-26)\fontW
+    infoX=8
+    infoWidth=screenW-16
+    infoCols=infoWidth\fontW
+    EXIT SUB
+  ENDIF
   IF platform=2 THEN
     MODE 3
   ELSE
@@ -197,10 +327,16 @@ END SUB
 SUB DrawMenu
   LOCAL INTEGER j, yy, fg, bg, n, titleScale, detailY
   LOCAL STRING platform_name$, label$
+  IF picoCalcFlag THEN
+    DrawCompactMenu
+    EXIT SUB
+  ENDIF
   CLS RGB(BLACK)
   BOX 0,0,screenW,panelY-8,0,RGB(BLUE),RGB(BLUE)
   TEXT 16,6,"MMBASIC APP LAUNCHER","LT",1,2,RGB(WHITE),RGB(BLUE)
-  TEXT 16,2*fontH+12,"MMBasic 8.00 - V0.33   |   "+boardName$,"LT",1,1,RGB(WHITE),RGB(BLUE)
+  TEXT 16+LEN("MMBASIC APP LAUNCHER")*2*fontW+12,6+fontH,"V0.45","LT",1,1,RGB(WHITE),RGB(BLUE)
+  ' Target firmware version of this catalogue (RC suffix is not in MM.INFO(VERSION)).
+  TEXT 16,2*fontH+12,"MMBasic 8.00.00RC7+   |   "+boardName$,"LT",1,1,RGB(WHITE),RGB(BLUE)
   DrawClock
   BOX 8,panelY,listW,panelBottom-panelY,1,RGB(CYAN)
   BOX listW+16,panelY,screenW-listW-24,panelBottom-panelY,1,RGB(CYAN)
@@ -225,6 +361,7 @@ SUB DrawMenu
         platform_name$="G1"
     END SELECT
   ENDIF
+  IF appData$(sel,COL_FILE)="zx81.app" THEN platform_name$=boardName$
   TEXT infoX,panelY+6,LEFT$(appData$(sel,COL_CAT)+"  |  "+platform_name$,infoCols),"LT",1,1,RGB(CYAN),RGB(BLACK)
   titleScale=1
   IF LEN(appData$(sel,COL_NAME))*fontW*2<=infoWidth THEN titleScale=2
@@ -240,7 +377,11 @@ SUB DrawMenu
   InfoBlock detailY,"CONTROLS",appData$(sel,COL_KEYS),4
   detailY=detailY+5*lineH+2
   InfoBlock detailY,"EXIT / RETURN",appData$(sel,COL_EXIT),2
-  IF sel>1 THEN
+  IF appData$(sel,COL_KIND)="saver" THEN
+    TEXT infoX,panelBottom-3*lineH-6,"Built into App Launcher","LT",1,1,RGB(CYAN),RGB(BLACK)
+    TEXT infoX,panelBottom-2*lineH-6,"F2: Screen saver settings","LT",1,1,RGB(WHITE),RGB(BLACK)
+    TEXT infoX,panelBottom-lineH-6,"ENTER: Start now   F1: Full info","LT",1,1,RGB(YELLOW),RGB(BLACK)
+  ELSEIF sel>1 THEN
     TEXT infoX,panelBottom-3*lineH-6,LEFT$(appData$(sel,COL_DIR)+appData$(sel,COL_FILE),infoCols),"LT",1,1,RGB(CYAN),RGB(BLACK)
     IF appData$(sel,COL_KIND)<>"basic" THEN
       label$="Arguments: "+appData$(sel,COL_ARGS)
@@ -256,7 +397,45 @@ SUB DrawMenu
   TEXT 12,footerY+fontH+8,"ENTER: Start  F1: Info  F2: Args  F5: Refresh  F6: Mem  ESC/F10: BASIC","LT",1,1,RGB(WHITE),RGB(BLUE)
 END SUB
 
+SUB DrawCompactMenu
+  LOCAL INTEGER j, yy, fg, bg
+  LOCAL STRING ramText$
+  CLS RGB(BLACK)
+  BOX 0,0,screenW,panelY-4,0,RGB(BLUE),RGB(BLUE)
+  TEXT 6,3,"MMBASIC APP LAUNCHER V0.45","LT",1,1,RGB(WHITE),RGB(BLUE)
+  ramText$="PSRAM ready"
+  IF picoPSRAM=0 THEN ramText$="No PSRAM"
+  TEXT 6,3+fontH,"PicoCalc | RC9+ | "+ramText$,"LT",1,1,RGB(WHITE),RGB(BLUE)
+  DrawClock
+  BOX 8,panelY,listW,panelBottom-panelY,1,RGB(CYAN)
+  TEXT 14,panelY+3,"APPLICATIONS","LT",1,1,RGB(CYAN),RGB(BLACK)
+  TEXT screenW-15,panelY+3,STR$(sel)+"/"+STR$(appCount),"RT",1,1,RGB(CYAN),RGB(BLACK)
+  FOR j=first TO MIN(appCount,first+rowCount-1)
+    yy=listY+(j-first)*rowH
+    fg=RGB(WHITE): bg=RGB(BLACK)
+    IF NOT Compatible(j) THEN fg=RGB(YELLOW)
+    IF j=sel THEN bg=RGB(BLUE)
+    BOX 12,yy,listW-8,rowH,0,bg,bg
+    TEXT 18,yy+(rowH-fontH)\2,LEFT$(appData$(j,COL_NAME),listCols),"LT",1,1,fg,bg
+  NEXT j
+  CheckStatus
+  TEXT infoX,panelBottom+3,LEFT$(status$,infoCols),"LT",1,1,statusColour,RGB(BLACK)
+  BOX 0,footerY,screenW,screenH-footerY,0,RGB(BLUE),RGB(BLUE)
+  TEXT 6,footerY+2,"UP/DOWN: Select  LEFT/RIGHT: Page","LT",1,1,RGB(WHITE),RGB(BLUE)
+  IF appData$(sel,COL_KIND)="saver" THEN
+    TEXT 6,footerY+fontH+3,"ENTER: Start  F1: Info  F2: Setup","LT",1,1,RGB(WHITE),RGB(BLUE)
+  ELSE
+    TEXT 6,footerY+fontH+3,"ENTER: Start  F1: Info  F2: Args","LT",1,1,RGB(WHITE),RGB(BLUE)
+  ENDIF
+  TEXT 6,footerY+2*fontH+4,"F5: Refresh  M: Mem  ESC: BASIC","LT",1,1,RGB(WHITE),RGB(BLUE)
+END SUB
+
 SUB DrawClock
+  IF picoCalcFlag THEN
+    TEXT 6,3+2*fontH,DATE$+"  "+TIME$,"LT",1,1,RGB(WHITE),RGB(BLUE)
+    lastClockTick=TIMER
+    EXIT SUB
+  ENDIF
   ' Right-aligned date and time; refresh only this area, including while idle.
   TEXT screenW-16,9,DATE$,"RT",1,1,RGB(WHITE),RGB(BLUE)
   TEXT screenW-16,9+fontH+2,TIME$,"RT",1,1,RGB(WHITE),RGB(BLUE)
@@ -310,10 +489,18 @@ END SUB
 SUB FullInfo
   LOCAL INTEGER yy, cols
   LOCAL STRING ch$
+  IF picoCalcFlag THEN
+    CompactInfo
+    EXIT SUB
+  ENDIF
   CLS RGB(BLACK)
   cols=(screenW-32)\fontW
   TEXT 16,10,appData$(sel,COL_NAME),"LT",1,1,RGB(YELLOW),RGB(BLACK)
-  TEXT 16,10+lineH,appData$(sel,COL_DIR)+appData$(sel,COL_FILE),"LT",1,1,RGB(CYAN),RGB(BLACK)
+  IF appData$(sel,COL_KIND)="saver" THEN
+    TEXT 16,10+lineH,"Built into App Launcher","LT",1,1,RGB(CYAN),RGB(BLACK)
+  ELSE
+    TEXT 16,10+lineH,appData$(sel,COL_DIR)+appData$(sel,COL_FILE),"LT",1,1,RGB(CYAN),RGB(BLACK)
+  ENDIF
   yy=10+3*lineH
   TEXT 16,yy,"DESCRIPTION","LT",1,1,RGB(CYAN),RGB(BLACK)
   DrawLines 16,yy+fontH,appData$(sel,COL_INFO),cols,2,fontH,RGB(WHITE)
@@ -336,9 +523,110 @@ SUB FullInfo
   LOOP UNTIL ch$<>""
 END SUB
 
+SUB CompactInfo
+  LOCAL INTEGER pageNum, yy, cols, pressCode
+  LOCAL STRING ch$
+  pageNum=1
+  cols=(screenW-16)\fontW
+  DO
+    CLS RGB(BLACK)
+    BOX 0,0,screenW,2*fontH+8,0,RGB(BLUE),RGB(BLUE)
+    TEXT 6,3,LEFT$(appData$(sel,COL_NAME),cols),"LT",1,1,RGB(WHITE),RGB(BLUE)
+    TEXT 6,fontH+4,"APP INFO "+STR$(pageNum)+"/2","LT",1,1,RGB(WHITE),RGB(BLUE)
+    yy=2*fontH+12
+    IF pageNum=1 THEN
+      InfoBlock yy,"DESCRIPTION",appData$(sel,COL_INFO),4
+      yy=yy+5*lineH
+      InfoBlock yy,"REQUIREMENTS",appData$(sel,COL_REQ),5
+      yy=yy+6*lineH
+      CheckStatus
+      TEXT infoX,yy,"STATUS","LT",1,1,RGB(CYAN),RGB(BLACK)
+      DrawLines infoX,yy+lineH,status$,cols,2,lineH,statusColour
+      yy=yy+3*lineH
+      IF appData$(sel,COL_KIND)="saver" THEN
+        InfoBlock yy,"IMPLEMENTATION","Built into App Launcher",2
+      ELSE
+        InfoBlock yy,"PATH",appData$(sel,COL_DIR)+appData$(sel,COL_FILE),2
+      ENDIF
+    ELSE
+      InfoBlock yy,"CONTROLS",appData$(sel,COL_KEYS),8
+      yy=yy+9*lineH
+      InfoBlock yy,"EXIT / RETURN",appData$(sel,COL_EXIT),3
+      yy=yy+4*lineH
+      IF appData$(sel,COL_KIND)="saver" THEN
+        InfoBlock yy,"SETTINGS","F2 in the app list.",3
+      ELSEIF sel>1 AND appData$(sel,COL_KIND)<>"basic" THEN
+        InfoBlock yy,"EXAMPLE ARGUMENTS",appData$(sel,COL_EXAMPLE),3
+      ENDIF
+    ENDIF
+    BOX 0,screenH-fontH-6,screenW,fontH+6,0,RGB(BLUE),RGB(BLUE)
+    TEXT 6,screenH-fontH-3,"LEFT/RIGHT: Page  ESC/ENTER: Back","LT",1,1,RGB(WHITE),RGB(BLUE)
+    DO
+      ch$=INKEY$
+      PAUSE 20
+    LOOP UNTIL ch$<>""
+    pressCode=ASC(ch$)
+    SELECT CASE pressCode
+      CASE 130,131,9,145
+        pageNum=3-pageNum
+      CASE 13,27
+        EXIT SUB
+    END SELECT
+  LOOP
+END SUB
+
+' PicoCalc-specific restrictions. 1=display, 2=PSRAM, 3=WiFi, 4=unverified.
+FUNCTION CalcRestriction(idx AS INTEGER) AS INTEGER
+  LOCAL STRING executable$
+  CalcRestriction=0
+  IF idx=1 THEN EXIT FUNCTION
+  executable$=appData$(idx,COL_FILE)
+  SELECT CASE executable$
+    CASE "bbc.app","cpm.app","trs80.app","orchestra.app"
+      CalcRestriction=1
+      EXIT FUNCTION
+    CASE "apple2.app","scummvm.app","nn_digits.bas","nn_xor.bas"
+      CalcRestriction=4
+      EXIT FUNCTION
+  END SELECT
+  IF picoPSRAM=0 THEN
+    CalcRestriction=2
+    EXIT FUNCTION
+  ENDIF
+  IF picoWiFi=0 THEN
+    IF executable$="curl.app" OR executable$="radio.app" OR executable$="roms.bas" THEN CalcRestriction=3
+  ENDIF
+END FUNCTION
+
+SUB AdaptPicoCalc
+  LOCAL INTEGER j
+  FOR j=2 TO appCount
+    SELECT CASE appData$(j,COL_FILE)
+      CASE "heretic.app"
+        appData$(j,COL_REQ)="heretic1.wad included; full WAD optional.|PSRAM; OPTION AUDIO; no music."
+      CASE "hexen.app"
+        appData$(j,COL_REQ)="hexen.wad (full game or demo).|PSRAM; OPTION AUDIO; no music."
+      CASE "zx81.app"
+        appData$(j,COL_KEYS)="F1: Reset; F2: Load; F3: Config.|F4: Pause; F5: Keyboard; ESC: Close.|Shift+F1/F2: Settings / restart.|Shift+F4: Save snapshot."
+        appData$(j,COL_EXIT)="Shift+F3 then ENTER"
+      CASE "gameboy.app"
+        appData$(j,COL_REQ)="MMBasic RC9+; PSRAM; PicoCalc build.|.gb/.gbc/.sgb or .zip; no boot ROM.|Copy games into gameboy/."
+        appData$(j,COL_KEYS)="Arrows/WASD; Z=A, X=B; ENTER=START.|BACKSPACE=SELECT; ESC: Menu; TAB: Fast.|F5: Size; Shift+F1: Random GB colours."
+        appData$(j,COL_EXIT)="Ctrl+Shift+F2: Return to MMBasic"
+    END SELECT
+  NEXT j
+END SUB
+
 FUNCTION Compatible(idx AS INTEGER) AS INTEGER
+  IF appData$(idx,COL_KIND)="saver" THEN
+    Compatible=1
+    EXIT FUNCTION
+  ENDIF
   IF platform=2 THEN
     Compatible=(appData$(idx,COL_GEN)="P")
+    IF picoCalcFlag THEN
+      IF CalcRestriction(idx)<>0 THEN Compatible=0
+    ENDIF
     IF picoWiFi=0 THEN
       IF appData$(idx,COL_FILE)="curl.app" OR appData$(idx,COL_FILE)="radio.app" OR appData$(idx,COL_FILE)="roms.bas" THEN Compatible=0
     ENDIF
@@ -352,6 +640,22 @@ FUNCTION Present(p AS STRING) AS INTEGER
   IF MM.INFO(EXISTS FILE p)=1 THEN Present=(MM.INFO(FILESIZE p)>0)
 END FUNCTION
 
+SUB HideMissingApp executable AS STRING
+  LOCAL INTEGER removeRow, copyRow, copyCol
+  FOR removeRow=2 TO appCount
+    IF appData$(removeRow,COL_FILE)=executable THEN
+      IF Present(appData$(removeRow,COL_DIR)+executable) THEN EXIT SUB
+      FOR copyRow=removeRow TO appCount-1
+        FOR copyCol=1 TO COL_ARGS
+          appData$(copyRow,copyCol)=appData$(copyRow+1,copyCol)
+        NEXT copyCol
+      NEXT copyRow
+      appCount=appCount-1
+      EXIT SUB
+    ENDIF
+  NEXT removeRow
+END SUB
+
 SUB CheckStatus
   LOCAL INTEGER ok
   LOCAL STRING f$
@@ -361,10 +665,30 @@ SUB CheckStatus
     status$="Ready"
     EXIT SUB
   ENDIF
+  IF appData$(sel,COL_KIND)="saver" THEN
+    IF mystMinutes=0 THEN
+      status$="Automatic start off; ENTER: Start"
+    ELSE
+      status$="Auto start after "+STR$(mystMinutes)+" min idle"
+    ENDIF
+    EXIT SUB
+  ENDIF
   f$=appData$(sel,COL_FILE)
   IF NOT Compatible(sel) THEN
     status$="Not intended for this CMM2 generation"
     IF platform=2 THEN status$="Requires WiFi-capable PicoMite firmware"
+    IF picoCalcFlag THEN
+      SELECT CASE CalcRestriction(sel)
+        CASE 1
+          status$="Requires a 640-pixel-wide display"
+        CASE 2
+          status$="PSRAM required for this app"
+        CASE 3
+          status$="Requires WiFi-capable firmware"
+        CASE 4
+          status$="PicoCalc display not yet verified"
+      END SELECT
+    ENDIF
     statusColour=RGB(YELLOW)
     EXIT SUB
   ENDIF
@@ -373,17 +697,63 @@ SUB CheckStatus
     statusColour=RGB(RED)
     EXIT SUB
   ENDIF
-  IF platform=2 AND (screenW<>640 OR screenH<>480) AND f$<>"bbc.app" THEN
+  IF platform=2 AND picoCalcFlag=0 AND (screenW<>640 OR screenH<>480) AND f$<>"bbc.app" THEN
     status$="Use 640x480 for most PicoMite apps"
     statusColour=RGB(YELLOW)
     EXIT SUB
   ENDIF
   SELECT CASE f$
+    CASE "gameboy.app"
+      IF platform=2 THEN
+        status$="Executable found; needs RC9 or later"
+      ELSEIF GENERATION=1 THEN
+        status$="Generation 1 not yet tested"
+        statusColour=RGB(YELLOW)
+      ELSE
+        status$="Executable found; needs RC7 or later"
+      ENDIF
+    CASE "zx81.app"
+      ok=Present(sdRoot$+"zx81/zx81rom.h") AND Present(sdRoot$+"zx81/zx80rom.h")
+      IF ok AND MM.INFO(EXISTS FILE sdRoot$+"zx81/config.ini") THEN
+        status$="ZX81 package files found"
+      ELSE
+        status$="Check complete zx81 folder"
+        statusColour=RGB(YELLOW)
+      ENDIF
+    CASE "welcome.bas"
+      IF Present(sdRoot$+"cmm2-welcome-1.0.3/common/welcome.inc") THEN
+        status$="Welcome Software found"
+      ELSE
+        status$="Check complete Welcome Software folder"
+        statusColour=RGB(YELLOW)
+      ENDIF
     CASE "amiga.app"
       IF Present(sdRoot$+"amiga/amiga-os-130.rom") THEN
-        status$="Kickstart ROM found; check your ADF disks"
+        status$="Kickstart ROM found; use ADF or IPF disks"
       ELSE
         status$="Check Kickstart: amiga-os-130.rom missing"
+        statusColour=RGB(YELLOW)
+      ENDIF
+    CASE "atarist.app"
+      IF Present(sdRoot$+"atarist/etos192uk.img") THEN
+        status$="EmuTOS image found"
+      ELSEIF Present(sdRoot$+"atarist/tos.img") THEN
+        status$="TOS image found; verify UK TOS 1.04"
+      ELSE
+        status$="Missing etos192uk.img or tos.img"
+        statusColour=RGB(YELLOW)
+      ENDIF
+    CASE "tts.app"
+      ok=Present(sdRoot$+"tts/de-DE_ta.bin") AND Present(sdRoot$+"tts/de-DE_gl0_sg.bin")
+      IF Present(sdRoot$+"tts/en-GB_ta.bin") AND Present(sdRoot$+"tts/en-GB_kh0_sg.bin") THEN ok=1
+      IF Present(sdRoot$+"tts/en-US_ta.bin") AND Present(sdRoot$+"tts/en-US_lh0_sg.bin") THEN ok=1
+      IF Present(sdRoot$+"tts/es-ES_ta.bin") AND Present(sdRoot$+"tts/es-ES_zl0_sg.bin") THEN ok=1
+      IF Present(sdRoot$+"tts/fr-FR_ta.bin") AND Present(sdRoot$+"tts/fr-FR_nk0_sg.bin") THEN ok=1
+      IF Present(sdRoot$+"tts/it-IT_ta.bin") AND Present(sdRoot$+"tts/it-IT_cm0_sg.bin") THEN ok=1
+      IF ok THEN
+        status$="Voice data found; check audio output"
+      ELSE
+        status$="No complete voice data pair found"
         statusColour=RGB(YELLOW)
       ENDIF
     CASE "atom.app"
@@ -478,24 +848,332 @@ SUB CheckStatus
   END SELECT
 END SUB
 
+' Mystify - Manfred Becker, Mein erstes MMBasic Programm, chapter 26.
+' Adapted from 26_animation_2.bas (17 August 2026).
+SUB AddMystifyEntry
+  LOCAL INTEGER fromRow, copyCol
+  FOR fromRow=appCount TO 2 STEP -1
+    FOR copyCol=1 TO COL_ARGS
+      appData$(fromRow+1,copyCol)=appData$(fromRow,copyCol)
+    NEXT copyCol
+  NEXT fromRow
+  appCount=appCount+1
+  appData$(2,COL_NAME)="Mystify Screensaver"
+  appData$(2,COL_DIR)=""
+  ' Internal INI key, not a path or a runnable file.
+  appData$(2,COL_FILE)="@MYSTIFY"
+  appData$(2,COL_CAT)="System"
+  appData$(2,COL_GEN)="123"
+  IF platform=2 THEN appData$(2,COL_GEN)="P"
+  appData$(2,COL_INFO)="Classic animated bouncing polygons with colourful trails. By Manfred Becker."
+  appData$(2,COL_REQ)="Built in; no additional files or PSRAM needed."
+  appData$(2,COL_KEYS)="ENTER: Start now; F2: Settings.|Automatic after configured idle time.|Use any ordinary key to return."
+  appData$(2,COL_EXIT)="Any key returns to the selected menu entry."
+  appData$(2,COL_EXAMPLE)=""
+  appData$(2,COL_KIND)="saver"
+  appData$(2,COL_ARGS)=""
+END SUB
+
+SUB LoadMystifySettings
+  LOCAL INTEGER mystVal(6), mystIdx, delimiter, mystCharIdx, digitCode, validCfg
+  LOCAL STRING remainder$, part$
+  remainder$=appData$(2,COL_ARGS)
+  IF remainder$="" THEN EXIT SUB
+  validCfg=1
+  FOR mystIdx=1 TO 6
+    delimiter=INSTR(remainder$,",")
+    IF mystIdx<6 THEN
+      IF delimiter=0 THEN
+        validCfg=0
+        EXIT FOR
+      ENDIF
+      part$=LEFT$(remainder$,delimiter-1)
+      remainder$=MID$(remainder$,delimiter+1)
+    ELSE
+      part$=remainder$
+    ENDIF
+    IF LEN(part$)<1 OR LEN(part$)>3 THEN
+      validCfg=0
+      EXIT FOR
+    ENDIF
+    FOR mystCharIdx=1 TO LEN(part$)
+      digitCode=ASC(MID$(part$,mystCharIdx,1))
+      IF digitCode<48 OR digitCode>57 THEN validCfg=0
+    NEXT mystCharIdx
+    IF validCfg=0 THEN EXIT FOR
+    mystVal(mystIdx)=VAL(part$)
+  NEXT mystIdx
+  IF validCfg THEN
+    IF mystVal(1)>30 OR mystVal(2)<1 OR mystVal(2)>4 THEN validCfg=0
+    IF mystVal(3)<1 OR mystVal(3)>10 OR mystVal(4)<1 OR mystVal(4)>20 THEN validCfg=0
+    IF mystVal(5)<10 OR mystVal(5)>150 OR mystVal(5) MOD 10<>0 OR mystVal(6)>2 THEN validCfg=0
+  ENDIF
+  IF validCfg=0 THEN
+    ' Malformed saved values cannot turn into out-of-range array indices.
+    appData$(2,COL_ARGS)=""
+    EXIT SUB
+  ENDIF
+  mystMinutes=mystVal(1)
+  mystFigures=mystVal(2)
+  mystTrail=mystVal(3)
+  mystSpeed=mystVal(4)
+  mystDelay=mystVal(5)
+  mystBackground=mystVal(6)
+END SUB
+
+SUB EditMystify
+  LOCAL INTEGER mystVal(6), fieldNum, mystIdx, pressCode, delta, yy, boxHeight, topY, bg, savedOK
+  LOCAL STRING pressed$, fieldLabel$, fieldValue$, cfgText$, cfgError$
+  mystVal(1)=mystMinutes
+  mystVal(2)=mystFigures
+  mystVal(3)=mystTrail
+  mystVal(4)=mystSpeed
+  mystVal(5)=mystDelay
+  mystVal(6)=mystBackground
+  fieldNum=1
+  boxHeight=fontH+8
+  topY=3*fontH+14
+  DO
+    CLS RGB(BLACK)
+    BOX 0,0,screenW,2*fontH+8,0,RGB(BLUE),RGB(BLUE)
+    TEXT 8,4,"MYSTIFY SETTINGS","LT",1,1,RGB(WHITE),RGB(BLUE)
+    TEXT 8,fontH+5,"UP/DOWN select; LEFT/RIGHT change","LT",1,1,RGB(WHITE),RGB(BLUE)
+    FOR mystIdx=1 TO 6
+      yy=topY+(mystIdx-1)*boxHeight
+      SELECT CASE mystIdx
+        CASE 1
+          fieldLabel$="Start after"
+          fieldValue$=STR$(mystVal(1))+" min"
+          IF mystVal(1)=0 THEN fieldValue$="Off"
+        CASE 2
+          fieldLabel$="Figures"
+          fieldValue$=STR$(mystVal(2))
+        CASE 3
+          fieldLabel$="Trail"
+          fieldValue$=STR$(mystVal(3))
+        CASE 4
+          fieldLabel$="Speed"
+          fieldValue$=STR$(mystVal(4))
+        CASE 5
+          fieldLabel$="Frame delay"
+          fieldValue$=STR$(mystVal(5))+" ms"
+        CASE 6
+          fieldLabel$="Background"
+          SELECT CASE mystVal(6)
+            CASE 0
+              fieldValue$="Black"
+            CASE 1
+              fieldValue$="Dark blue"
+            CASE 2
+              fieldValue$="Dark grey"
+          END SELECT
+      END SELECT
+      bg=RGB(BLACK)
+      IF mystIdx=fieldNum THEN bg=RGB(BLUE)
+      BOX 8,yy,screenW-16,boxHeight,0,bg,bg
+      TEXT 14,yy+4,fieldLabel$,"LT",1,1,RGB(WHITE),bg
+      TEXT screenW-15,yy+4,fieldValue$,"RT",1,1,RGB(WHITE),bg
+    NEXT mystIdx
+    TEXT 8,topY+6*boxHeight+8,"0 min disables automatic start.","LT",1,1,RGB(CYAN),RGB(BLACK)
+    IF cfgError$<>"" THEN TEXT 8,screenH-3*fontH-12,cfgError$,"LT",1,1,RGB(RED),RGB(BLACK)
+    BOX 0,screenH-2*fontH-8,screenW,2*fontH+8,0,RGB(BLUE),RGB(BLUE)
+    TEXT 8,screenH-2*fontH-5,"ENTER: Save to SD  ESC: Cancel","LT",1,1,RGB(WHITE),RGB(BLUE)
+    TEXT 8,screenH-fontH-3,"F3: Restore defaults","LT",1,1,RGB(WHITE),RGB(BLUE)
+    DO
+      pressed$=INKEY$
+      PAUSE 20
+    LOOP UNTIL pressed$<>""
+    pressCode=ASC(pressed$)
+    cfgError$=""
+    delta=0
+    SELECT CASE pressCode
+      CASE 128
+        fieldNum=fieldNum-1
+        IF fieldNum<1 THEN fieldNum=6
+      CASE 129
+        fieldNum=fieldNum+1
+        IF fieldNum>6 THEN fieldNum=1
+      CASE 130
+        delta=-1
+      CASE 131
+        delta=1
+      CASE 147
+        mystVal(1)=3
+        mystVal(2)=2
+        mystVal(3)=5
+        mystVal(4)=10
+        mystVal(5)=50
+        mystVal(6)=0
+      CASE 13
+        cfgText$=STR$(mystVal(1))
+        FOR mystIdx=2 TO 6
+          cfgText$=cfgText$+","+STR$(mystVal(mystIdx))
+        NEXT mystIdx
+        IF cfgText$=appData$(2,COL_ARGS) THEN EXIT SUB
+        ' SaveArgs uses the selected row, which is the Mystify entry.
+        SaveArgs cfgText$,savedOK
+        IF savedOK THEN
+          appData$(2,COL_ARGS)=cfgText$
+          LoadMystifySettings
+          EXIT SUB
+        ENDIF
+        cfgError$="SD save failed. Retry or ESC."
+      CASE 27
+        EXIT SUB
+    END SELECT
+    IF delta<>0 THEN
+      SELECT CASE fieldNum
+        CASE 1
+          mystVal(1)=MAX(0,MIN(30,mystVal(1)+delta))
+        CASE 2
+          mystVal(2)=MAX(1,MIN(4,mystVal(2)+delta))
+        CASE 3
+          mystVal(3)=MAX(1,MIN(10,mystVal(3)+delta))
+        CASE 4
+          mystVal(4)=MAX(1,MIN(20,mystVal(4)+delta))
+        CASE 5
+          mystVal(5)=MAX(10,MIN(150,mystVal(5)+10*delta))
+        CASE 6
+          mystVal(6)=mystVal(6)+delta
+          IF mystVal(6)<0 THEN mystVal(6)=2
+          IF mystVal(6)>2 THEN mystVal(6)=0
+      END SELECT
+    ENDIF
+  LOOP
+END SUB
+
+SUB RunMystify
+  ' All animation arrays are LOCAL: released before the menu or an app runs.
+  ' Use the existing display mode and the actual screen dimensions.
+  ' Index 1 is the current polygon; trail+1 is the erase position.
+  LOCAL INTEGER mystX(4,4,11), mystY(4,4,11), mystVX(4,4), mystVY(4,4), mystColour(4,11)
+  LOCAL INTEGER mf, mp, mt, mNext, mLast, mBack, mCol, mW, mH, mWait, quietTick
+  LOCAL STRING wakeKey$, queuedKey$
+  mW=MM.HRES
+  mH=MM.VRES
+  mBack=RGB(BLACK)
+  IF mystBackground=1 THEN mBack=RGB(0,0,128)
+  IF mystBackground=2 THEN mBack=RGB(64,64,64)
+  mLast=mystTrail+1
+  CLS mBack
+  FOR mf=1 TO mystFigures
+    mystColour(mf,1)=RGB(INT(RND*200)+55,INT(RND*200)+55,INT(RND*200)+55)
+    FOR mp=1 TO 4
+      mystX(mf,mp,1)=INT(RND*mW)
+      mystY(mf,mp,1)=INT(RND*mH)
+      mystVX(mf,mp)=INT(RND*mystSpeed)+1
+      IF RND<0.5 THEN mystVX(mf,mp)=-mystVX(mf,mp)
+      mystVY(mf,mp)=INT(RND*mystSpeed)+1
+      IF RND<0.5 THEN mystVY(mf,mp)=-mystVY(mf,mp)
+    NEXT mp
+    FOR mt=2 TO mLast
+      mystColour(mf,mt)=mystColour(mf,1)
+      FOR mp=1 TO 4
+        mystX(mf,mp,mt)=mystX(mf,mp,1)
+        mystY(mf,mp,mt)=mystY(mf,mp,1)
+      NEXT mp
+    NEXT mt
+  NEXT mf
+  DO
+    wakeKey$=INKEY$
+    IF wakeKey$<>"" THEN EXIT DO
+    ' Erase every oldest polygon first, then redraw all remaining trails.
+    ' This also restores overlapping lines from the other figures.
+    FOR mf=1 TO mystFigures
+      FOR mp=1 TO 4
+        mNext=mp+1
+        IF mNext=5 THEN mNext=1
+        LINE mystX(mf,mp,mLast),mystY(mf,mp,mLast),mystX(mf,mNext,mLast),mystY(mf,mNext,mLast),1,mBack
+      NEXT mp
+    NEXT mf
+    FOR mf=1 TO mystFigures
+      IF INT(RND*100)=0 THEN mystColour(mf,1)=RGB(INT(RND*200)+55,INT(RND*200)+55,INT(RND*200)+55)
+      FOR mt=mystTrail TO 1 STEP -1
+        mCol=mystColour(mf,mt)
+        FOR mp=1 TO 4
+          mNext=mp+1
+          IF mNext=5 THEN mNext=1
+          LINE mystX(mf,mp,mt),mystY(mf,mp,mt),mystX(mf,mNext,mt),mystY(mf,mNext,mt),1,mCol
+        NEXT mp
+        wakeKey$=INKEY$
+        IF wakeKey$<>"" THEN EXIT FOR
+      NEXT mt
+      IF wakeKey$<>"" THEN EXIT FOR
+      FOR mt=mLast TO 2 STEP -1
+        mystColour(mf,mt)=mystColour(mf,mt-1)
+        FOR mp=1 TO 4
+          mystX(mf,mp,mt)=mystX(mf,mp,mt-1)
+          mystY(mf,mp,mt)=mystY(mf,mp,mt-1)
+        NEXT mp
+      NEXT mt
+      FOR mp=1 TO 4
+        mystX(mf,mp,1)=mystX(mf,mp,1)+mystVX(mf,mp)
+        mystY(mf,mp,1)=mystY(mf,mp,1)+mystVY(mf,mp)
+        IF mystX(mf,mp,1)<0 THEN
+          mystX(mf,mp,1)=0
+          mystVX(mf,mp)=INT(RND*mystSpeed)+1
+        ENDIF
+        IF mystX(mf,mp,1)>=mW THEN
+          mystX(mf,mp,1)=mW-1
+          mystVX(mf,mp)=-(INT(RND*mystSpeed)+1)
+        ENDIF
+        IF mystY(mf,mp,1)<0 THEN
+          mystY(mf,mp,1)=0
+          mystVY(mf,mp)=INT(RND*mystSpeed)+1
+        ENDIF
+        IF mystY(mf,mp,1)>=mH THEN
+          mystY(mf,mp,1)=mH-1
+          mystVY(mf,mp)=-(INT(RND*mystSpeed)+1)
+        ENDIF
+      NEXT mp
+    NEXT mf
+    IF wakeKey$<>"" THEN EXIT DO
+    mWait=TIMER
+    DO
+      wakeKey$=INKEY$
+      IF wakeKey$<>"" THEN EXIT DO
+      PAUSE 10
+    LOOP UNTIL TIMER-mWait>=mystDelay
+  LOOP UNTIL wakeKey$<>""
+  ' Consume the wake key and queued repeats, not a launcher command.
+  quietTick=TIMER
+  DO
+    queuedKey$=INKEY$
+    IF queuedKey$<>"" THEN quietTick=TIMER
+    PAUSE 10
+  LOOP UNTIL TIMER-quietTick>=350
+END SUB
+
 SUB EditArgs
   LOCAL STRING work$, ch$, hint$
-  LOCAL INTEGER kk, cols, fieldY
+  LOCAL INTEGER kk, cols, fieldY, savedOK
   work$=appData$(sel,COL_ARGS)
   cols=(screenW-40)\fontW
   fieldY=fontH*16+35
   CLS RGB(BLACK)
-  TEXT 16,12,"START ARGUMENTS","LT",1,2,RGB(CYAN),RGB(BLACK)
-  TEXT 16,48,appData$(sel,COL_NAME)
-  TEXT 16,48+lineH,appData$(sel,COL_DIR)+appData$(sel,COL_FILE)
   hint$="Enter arguments as after the comma of RUN."
   IF platform=2 THEN hint$="Enter the argument string without outer quotes."
   IF appData$(sel,COL_KIND)="compiler" THEN hint$="Enter the C or BASIC source filename for CC."
-  DrawLines 16,48+3*lineH,hint$,cols,2,lineH,RGB(WHITE)
-  DrawLines 16,48+6*lineH,"Example: "+appData$(sel,COL_EXAMPLE),cols,2,lineH,RGB(CYAN)
-  TEXT 16,48+9*lineH,"F3: Copy example   BACKSPACE: Delete   F4: Clear"
-  TEXT 16,48+10*lineH,"ENTER: Save and return   ESC: Cancel"
-  fieldY=MAX(fieldY,48+12*lineH)
+  IF picoCalcFlag THEN
+    TEXT 8,4,"START ARGUMENTS","LT",1,1,RGB(CYAN),RGB(BLACK)
+    TEXT 8,4+lineH,LEFT$(appData$(sel,COL_NAME),infoCols)
+    DrawLines 8,4+2*lineH,appData$(sel,COL_DIR)+appData$(sel,COL_FILE),infoCols,2,lineH,RGB(CYAN)
+    DrawLines 8,4+5*lineH,hint$,infoCols,2,lineH,RGB(WHITE)
+    DrawLines 8,4+8*lineH,"Example: "+appData$(sel,COL_EXAMPLE),infoCols,3,lineH,RGB(CYAN)
+    TEXT 8,4+12*lineH,"F3: Example  F4: Clear"
+    TEXT 8,4+13*lineH,"BACKSPACE: Delete"
+    TEXT 8,4+14*lineH,"ENTER: Save to SD  ESC: Cancel"
+    fieldY=4+16*lineH
+  ELSE
+    TEXT 16,12,"START ARGUMENTS","LT",1,2,RGB(CYAN),RGB(BLACK)
+    TEXT 16,48,appData$(sel,COL_NAME)
+    TEXT 16,48+lineH,appData$(sel,COL_DIR)+appData$(sel,COL_FILE)
+    DrawLines 16,48+3*lineH,hint$,cols,2,lineH,RGB(WHITE)
+    DrawLines 16,48+6*lineH,"Example: "+appData$(sel,COL_EXAMPLE),cols,2,lineH,RGB(CYAN)
+    TEXT 16,48+9*lineH,"F3: Copy example   BACKSPACE: Delete   F4: Clear"
+    TEXT 16,48+10*lineH,"ENTER: Save to SD and return   ESC: Cancel"
+    fieldY=MAX(fieldY,48+12*lineH)
+  ENDIF
   DO
     BOX 16,fieldY,screenW-32,fontH*3,1,RGB(CYAN),RGB(BLACK)
     TEXT 24,fieldY+fontH,RIGHT$(work$,cols-2)+"_","LT",1,1,RGB(WHITE),RGB(BLACK)
@@ -506,8 +1184,17 @@ SUB EditArgs
     kk=ASC(ch$)
     SELECT CASE kk
       CASE 13
-        appData$(sel,COL_ARGS)=work$
-        EXIT SUB
+        IF work$=appData$(sel,COL_ARGS) THEN EXIT SUB
+        SaveArgs work$,savedOK
+        IF savedOK THEN
+          appData$(sel,COL_ARGS)=work$
+          EXIT SUB
+        ENDIF
+        IF picoCalcFlag THEN
+          TEXT 8,fieldY+fontH*3+8,"SD save failed. Retry or ESC.","LT",1,1,RGB(RED),RGB(BLACK)
+        ELSE
+          TEXT 16,fieldY+fontH*3+8,"SD save failed. ENTER: retry   ESC: cancel","LT",1,1,RGB(RED),RGB(BLACK)
+        ENDIF
       CASE 27
         EXIT SUB
       CASE 8,127
@@ -522,13 +1209,152 @@ SUB EditArgs
   LOOP
 END SUB
 
+SUB LoadArgs
+  LOCAL STRING cfg$, entry$, appKey$, argText$
+  LOCAL INTEGER ioErr, endFlag, separator, idx
+  cfg$=sdRoot$+"AppLauncher_CMM2.ini"
+  IF platform=2 THEN cfg$=sdRoot$+"AppLauncher_Pico.ini"
+  IF NOT Present(cfg$) THEN
+    cfg$=cfg$+".bak"
+    IF NOT Present(cfg$) THEN EXIT SUB
+  ENDIF
+
+  ON ERROR CLEAR
+  ON ERROR SKIP
+  OPEN cfg$ FOR INPUT AS #9
+  ioErr=MM.ERRNO
+  ON ERROR CLEAR
+  IF ioErr<>0 THEN
+    CLS
+    PRINT "Cannot read saved startup arguments."
+    WaitForKey
+    EXIT SUB
+  ENDIF
+
+  DO
+    ON ERROR SKIP
+    endFlag=EOF(#9)
+    ioErr=MM.ERRNO
+    ON ERROR CLEAR
+    IF ioErr<>0 THEN EXIT DO
+    IF endFlag THEN EXIT DO
+    entry$=""
+    ON ERROR SKIP
+    LINE INPUT #9,entry$
+    ioErr=MM.ERRNO
+    ON ERROR CLEAR
+    IF ioErr<>0 THEN EXIT DO
+    separator=INSTR(entry$,"=")
+    IF separator>1 THEN
+      appKey$=UCASE$(LEFT$(entry$,separator-1))
+      argText$=""
+      IF separator<LEN(entry$) THEN argText$=MID$(entry$,separator+1)
+      IF LEN(argText$)<=180 THEN
+        FOR idx=2 TO appCount
+          IF appData$(idx,COL_KIND)<>"basic" THEN
+            IF appKey$=UCASE$(appData$(idx,COL_DIR)+appData$(idx,COL_FILE)) THEN
+              appData$(idx,COL_ARGS)=argText$
+              EXIT FOR
+            ENDIF
+          ENDIF
+        NEXT idx
+      ENDIF
+    ENDIF
+  LOOP
+  ON ERROR SKIP
+  CLOSE #9
+  IF MM.ERRNO<>0 THEN ioErr=MM.ERRNO
+  ON ERROR CLEAR
+  IF ioErr<>0 THEN
+    CLS
+    PRINT "Problem reading startup arguments from SD."
+    WaitForKey
+  ENDIF
+END SUB
+
+SUB SaveArgs newArgs AS STRING, didSave AS INTEGER
+  LOCAL STRING cfg$, tempCfg$, backupCfg$, entry$, argText$
+  LOCAL INTEGER idx, ioErr
+  didSave=0
+  cfg$=sdRoot$+"AppLauncher_CMM2.ini"
+  IF platform=2 THEN cfg$=sdRoot$+"AppLauncher_Pico.ini"
+  tempCfg$=cfg$+".tmp"
+  backupCfg$=cfg$+".bak"
+
+  ' Write a complete new snapshot; do not overwrite the current settings.
+  ON ERROR CLEAR
+  ON ERROR SKIP
+  OPEN tempCfg$ FOR OUTPUT AS #9
+  ioErr=MM.ERRNO
+  ON ERROR CLEAR
+  IF ioErr<>0 THEN EXIT SUB
+
+  ON ERROR SKIP
+  PRINT #9,"# MMBasic App Launcher startup arguments"
+  ioErr=MM.ERRNO
+  ON ERROR CLEAR
+  IF ioErr=0 THEN
+    FOR idx=2 TO appCount
+      IF appData$(idx,COL_KIND)<>"basic" THEN
+        argText$=appData$(idx,COL_ARGS)
+        IF idx=sel THEN argText$=newArgs
+        IF argText$<>"" THEN
+          entry$=appData$(idx,COL_DIR)+appData$(idx,COL_FILE)+"="+argText$
+          ON ERROR SKIP
+          PRINT #9,entry$
+          ioErr=MM.ERRNO
+          ON ERROR CLEAR
+          IF ioErr<>0 THEN EXIT FOR
+        ENDIF
+      ENDIF
+    NEXT idx
+  ENDIF
+  ON ERROR SKIP
+  CLOSE #9
+  IF MM.ERRNO<>0 THEN ioErr=MM.ERRNO
+  ON ERROR CLEAR
+  IF ioErr<>0 THEN EXIT SUB
+
+  ' Rotate the previous snapshot to backup before promoting the new one.
+  ' If promotion fails, LoadArgs falls back to the backup on the next RUN.
+  IF MM.INFO(EXISTS FILE cfg$) THEN
+    IF MM.INFO(EXISTS FILE backupCfg$) THEN
+      ON ERROR SKIP
+      KILL backupCfg$
+      ioErr=MM.ERRNO
+      ON ERROR CLEAR
+      IF ioErr<>0 THEN EXIT SUB
+    ENDIF
+    ON ERROR SKIP
+    RENAME cfg$ AS backupCfg$
+    ioErr=MM.ERRNO
+    ON ERROR CLEAR
+    IF ioErr<>0 THEN EXIT SUB
+  ENDIF
+  ON ERROR SKIP
+  RENAME tempCfg$ AS cfg$
+  ioErr=MM.ERRNO
+  ON ERROR CLEAR
+  IF ioErr<>0 THEN EXIT SUB
+  didSave=1
+END SUB
+
 SUB LaunchApp
   LOCAL STRING f$, command$, q$
   LOCAL INTEGER errCode
+  IF appData$(sel,COL_KIND)="saver" THEN
+    RunMystify
+    EXIT SUB
+  ENDIF
   f$=appData$(sel,COL_FILE)
   target$=appData$(sel,COL_DIR)+f$
   IF NOT Compatible(sel) THEN
-    ShowMessage "Not supported on selected hardware."
+    IF picoCalcFlag THEN
+      CheckStatus
+      ShowMessage status$
+    ELSE
+      ShowMessage "Not supported on selected hardware."
+    ENDIF
     EXIT SUB
   ENDIF
   IF NOT Present(target$) THEN
@@ -552,7 +1378,7 @@ SUB LaunchApp
     command$="RUN "+q$+f$+q$
     IF appData$(sel,COL_ARGS)<>"" THEN command$=command$+", "+appData$(sel,COL_ARGS)
   ENDIF
-  IF platform=2 AND appData$(sel,COL_KIND)<>"basic" THEN MODE 1
+  IF platform=2 AND picoCalcFlag=0 AND appData$(sel,COL_KIND)<>"basic" THEN MODE 1
   CLS
   IF platform=1 AND f$="browser.app" THEN MODE 9,16
   ON ERROR CLEAR
@@ -611,6 +1437,12 @@ SUB WaitForKey
 END SUB
 
 SUB ShowMessage msg AS STRING
+  IF picoCalcFlag THEN
+    BOX infoX,panelBottom+3,infoWidth,fontH,0,RGB(BLACK),RGB(BLACK)
+    TEXT infoX,panelBottom+3,LEFT$(msg,infoCols),"LT",1,1,RGB(RED),RGB(BLACK)
+    PAUSE 1500
+    EXIT SUB
+  ENDIF
   BOX infoX,panelBottom-lineH-6,infoWidth,lineH,0,RGB(BLACK),RGB(BLACK)
   TEXT infoX,panelBottom-lineH-6,LEFT$(msg,infoCols),"LT",1,1,RGB(RED),RGB(BLACK)
   PAUSE 1500
@@ -632,6 +1464,10 @@ DATA "MMBasic Console","A:/","","System","123"
 DATA "Native BASIC development environment.","No additional files needed."
 DATA "ENTER opens the command prompt.|RUN launcher again to reopen the menu.","ESC or ENTER","","console"
 
+DATA "CMM2 Welcome Software","A:/cmm2-welcome-1.0.3/","welcome.bas","Getting started","123"
+DATA "Welcome Software 1.0.3: MMBasic games, graphics, sound and example programs.","Keep the complete cmm2-welcome-1.0.3 folder."
+DATA "ENTER replaces the launcher with Welcome.|Follow its on-screen instructions.","Exit to BASIC; run A:/AppLauncher.bas or reset if autostart is enabled.","","basic"
+
 DATA "Acorn Atom","A:/atom/","atom.app","Emulator","123"
 DATA "Acorn Atom with BASIC, assembler and AtoMMC.","ramrom.rom in roms/; dosrom.rom for discs."
 DATA "F12 / Alt+M: menu|F11 / Pause: BREAK|Alt / Tab: REPT","Ctrl+Alt+End","game.uef","normal"
@@ -652,6 +1488,10 @@ DATA "Atari 800","A:/atari800/","atari800.app","Emulator","123"
 DATA "Atari 400/800, XL/XE and 5200; starts as 800XL.","Altirra ROMs built in; Atari ROMs optional."
 DATA "F1: menu; Alt+B: BASIC on/off|F5: reset; F12: turbo|Alt+J: input devices","F9 or Ctrl+Alt+End","","normal"
 
+DATA "Atari ST","A:/atarist/","atarist.app","Emulator","23"
+DATA "Atari ST, 1 MB, two disk drives, sound, mouse and joysticks. 720x576 at 50 Hz.","EmuTOS 1.4 (etos192uk.img) included.|Disks: .st/.msa/.stx/.dim/.img (not IPF).|Optional own UK TOS 1.04: tos.img."
+DATA "F11: disk menu; PgUp/PgDn: HELP/UNDO.|F2: -60 for 640x480; -mono; -ram 4096.|-c folder: drive C:; Ctrl+Alt+Del: reset.","F12 or Ctrl+Alt+End","-60","normal"
+
 DATA "BBC Micro","A:/bbc/","bbc.app","Emulator","123"
 DATA "BBC Micro Model B and Master 128, at 50 Hz.","ROMs built in; disc images in disk/."
 DATA "F11: discs; F12: settings|Pause: BREAK; End: COPY|F1-F10: BBC f0-f9","Ctrl+Alt+End","disk/elite.ssd","normal"
@@ -665,8 +1505,8 @@ DATA "PAL Commodore 64 with 1541 drive, at 50 Hz.","ROMs built in; .prg/.d64/.g6
 DATA "F9: swap joysticks; F10: programs/disks|F11: RESTORE; Esc: RUN/STOP|Ctrl+Alt+Del: reset C64","Ctrl+Alt+End","","normal"
 
 DATA "Commodore Amiga","A:/amiga/","amiga.app","Emulator","23"
-DATA "PAL Amiga 500 with 1 MB and original chipset.","Own amiga-os-130.rom and ADF disk images.|Use legally obtained ROMs and disks."
-DATA "F11: disk menu; F12: exit|Ctrl+Alt+Del: reset Amiga|Mouse / USB gamepad supported","F12 or Ctrl+Alt+End","game.adf","normal"
+DATA "PAL Amiga 500 with 1 MB and original chipset.","Own amiga-os-130.rom; ADF or IPF disk images.|IPF images are read-only."
+DATA "F11: disk menu; Put it in DF0 to swap disks.|F2: -slowdisk for IPF loading issues.|Ctrl+Alt+Del: reset; mouse / USB gamepad.","F12 or Ctrl+Alt+End","game.ipf -slowdisk","normal"
 
 DATA "CP/M","A:/cpm/","cpm.app","Emulator","123"
 DATA "CP/M 2.2 with Z80 emulation and VT100 console.","Included tools and MBASIC in A:/cpm/A/0."
@@ -712,6 +1552,10 @@ DATA "MSX","A:/msx/","msx.app","Emulator","123"
 DATA "MSX and MSX2 with cartridge and disk support.","C-BIOS built in for cartridges.|MSX BASIC needs extra ROMs; disk.rom for disks."
 DATA "F12: menu; F11: arrow-key joystick|End: STOP; Page Up: SELECT|Left Alt: GRAPH","Ctrl+Alt+End","game.rom","normal"
 
+DATA "Nintendo Game Boy","A:/gameboy/","gameboy.app","Emulator","123"
+DATA "Game Boy / Game Boy Color at original speed, with sound.","MMBasic RC7+; G1 not yet tested.|.gb/.gbc/.sgb or .zip; no boot ROM.|Copy games into gameboy/."
+DATA "Arrows/WASD; Z=A, X=B; ENTER=START.|BACKSPACE=SELECT; ESC: Menu; TAB: Fast.|F5: Size; F6: Random GB colours.|Ctrl+F1-F8: Save; Alt+F1-F8: Load.","F12: Return to MMBasic","","normal"
+
 DATA "Nintendo NES","A:/nes/","nes.app","Emulator","123"
 DATA "NES emulator using QuickNES, with free games.","Cartridges (.nes) in A:/nes; USB pad optional."
 DATA "Arrows/WASD: move; X: A; Z: B|Enter: START; Space: SELECT|F12: menu; F11: cartridges","Ctrl+Alt+End or Ctrl+C","","normal"
@@ -748,6 +1592,10 @@ DATA "TAR","A:/zip/","tar.app","Archive tool","123"
 DATA "Read or create .tar and .tar.gz archives.","Choose archive and destination with options."
 DATA "F2: enter arguments; -h shows options.|Use absolute paths to files outside zip/.","Ctrl+C or command completion","-h","required"
 
+DATA "Text-to-Speech","A:/tts/","tts.app","Audio","123"
+DATA "PicoTTS: six natural voices (EN-GB, EN-US, DE, FR, ES, IT).","Voice file pairs and audio output required.|tts.mod + RC7: PLAY TTS in BASIC.|G1: OPTION COMPILE OFF for PLAY TTS."
+DATA "F2: enter quoted text; F3 copies example.|-f: text file; -w: WAV output.","Command completion, then any key.","","required"
+
 DATA "TRS-80","A:/trs80/","trs80.app","Emulator","123"
 DATA "TRS-80 Models I, III, 4 and 4P.","Model I/III need ROMs; 4P boot ROM built in.|4P requires a bootable system disk."
 DATA "F7: menu; F10: reset|Shift+F10: power-on reset; Esc: BREAK|Home: CLEAR","F8 or Ctrl+Alt+End","-model 4p -disk0 ld4-631.dsk","normal"
@@ -783,6 +1631,10 @@ DATA "F2: enter arguments; -h shows options.|Use absolute paths to files outside
 DATA "ZX Spectrum","A:/spectrum/","spectrum.app","Emulator","123"
 DATA "ZX Spectrum 48K/128K, at 50 Hz.","ROMs built in; tapes and snapshots in folder."
 DATA "F1: menu; F5: open file; F6: tape|F3/F4: load/save snapshot; F11: reset|F9/F10: volume; F12: restart emulator","Ctrl+Alt+End","","normal"
+
+DATA "ZX81","A:/zx81/","zx81.app","Emulator","123"
+DATA "Sinclair ZX81 / ZX80 emulator.|K cursor: P=PRINT, G=GOTO, R=RUN.","Keep zx81rom.h, zx80rom.h, config.ini.|F2 (launcher): -zx80 or .p filename.|Use the app build for your hardware."
+DATA "F1: Reset; F2: Load; F3: Config.|F4: Pause; F5: Keyboard; ESC: Close.|F6/F7: Settings / restart.|F9: Save snapshot (F2 loads).","F8 then ENTER; or Ctrl+Alt+End","-zx80","normal"
 
 PicoApps:
 DATA "MMBasic Console","B:/","","System","P"
@@ -861,6 +1713,10 @@ DATA "Neural Network - XOR","B:/nn/","nn_xor.bas","BASIC demo","P"
 DATA "Watch a small neural network learn XOR.","Keep the complete nn/ folder; 640x480."
 DATA "Watch the training as it runs.","End BASIC; run launcher again.","","basic"
 
+DATA "Nintendo Game Boy","B:/gameboy/","gameboy.app","Emulator","P"
+DATA "Game Boy / Game Boy Color at original speed, with sound.","MMBasic RC9+; HDMI, PSRAM, 640x480.|.gb/.gbc/.sgb or .zip; no boot ROM.|Copy games into gameboy/."
+DATA "Arrows/WASD; Z=A, X=B; ENTER=START.|BACKSPACE=SELECT; ESC: Menu; TAB: Fast.|F5: Size; F6: Random GB colours.|Ctrl+F1-F8: Save; Alt+F1-F8: Load.","F12: Return to MMBasic","","normal"
+
 DATA "Nintendo NES","B:/nes/","nes.app","Emulator","P"
 DATA "NES emulator using QuickNES, with free games.","Two free cartridges included; USB pad optional."
 DATA "Arrows/WASD: move; X: A; Z: B|Enter: START; Space: SELECT|F12: menu; F11: cartridges","Ctrl+Alt+End or Ctrl+C","","normal"
@@ -904,3 +1760,7 @@ DATA "F2: enter arguments; -h shows options.|Use absolute paths to files outside
 DATA "ZX Spectrum","B:/spectrum/","spectrum.app","Emulator","P"
 DATA "ZX Spectrum 48K/128K, at 50 Hz.","ROMs built in; tapes and snapshots in folder."
 DATA "F1: menu; F5: open file; F6: tape|F3/F4: load/save snapshot; F11: reset|F9/F10: volume; F12: restart emulator","Ctrl+Alt+End","","normal"
+
+DATA "ZX81","B:/zx81/","zx81.app","Emulator","P"
+DATA "Sinclair ZX81 / ZX80 emulator.|K cursor: P=PRINT, G=GOTO, R=RUN.","Keep zx81rom.h, zx80rom.h, config.ini.|F2 (launcher): -zx80 or .p filename.|Use the app build for your hardware."
+DATA "F1: Reset; F2: Load; F3: Config.|F4: Pause; F5: Keyboard; ESC: Close.|F6/F7: Settings / restart.|F9: Save snapshot (F2 loads).","F8 then ENTER; or Ctrl+Alt+End","-zx80","normal"
