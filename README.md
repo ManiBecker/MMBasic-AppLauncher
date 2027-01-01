@@ -4,7 +4,7 @@
 
 MMBasic 8.00 brings a growing collection of loadable applications to the Colour Maximite 2 and PicoMite platforms, including classic computer emulators, games, programming environments and utilities. Instead of entering application paths, changing directories and typing launch commands manually, simply select an app, read its basic instructions and press Enter to launch it.
 
-![MMBasic App Launcher v0.33](screenshots/launcher_v0.33.jpg)
+![MMBasic App Launcher v0.45](screenshots/launcher_v0.45.jpg)
 
 ## What's new since v0.33
 
